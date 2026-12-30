@@ -1,0 +1,77 @@
+import ActivityKit
+import BackgroundTasks
+import SwiftUI
+import UIKit
+import WidgetKit
+
+/// Cleans up active Dynamic Island and Lock Screen Live Activities when the user force-quits the app.
+final class AppLifecycleDelegate: NSObject, UIApplicationDelegate {
+    func applicationWillTerminate(_ application: UIApplication) {
+        let activities = Activity<BatteryLiveActivityAttributes>.activities
+        guard !activities.isEmpty else { return }
+
+        DiagnosticTraceStore.shared.record(.lifecycle, level: .info, "App terminating; ending \(activities.count) active Live Activities")
+
+        let semaphore = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            for activity in activities {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + 1.5)
+    }
+}
+
+@main
+struct VoltPackApp: App {
+    @UIApplicationDelegateAdaptor(AppLifecycleDelegate.self) private var appDelegate
+    @StateObject private var bleManager = BLEBatteryManager()
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .environmentObject(bleManager)
+                .environmentObject(bleManager.rideTelemetry)
+                .environmentObject(bleManager.liveActivity)
+                .environmentObject(bleManager.alertManager)
+                .environmentObject(DiagnosticTraceStore.shared)
+                .onOpenURL { url in
+                    if url.scheme == "voltpack" {
+                        bleManager.requestImmediateSync()
+                    }
+                }
+                .onChange(of: scenePhase) { _, newPhase in
+                    switch newPhase {
+                    case .active:
+                        bleManager.handleScenePhaseChange(isActive: true)
+                    case .background:
+                        bleManager.handleScenePhaseChange(isActive: false)
+                    default:
+                        break
+                    }
+                }
+        }
+        .backgroundTask(.appRefresh(BLEBatteryManager.backgroundRefreshTaskID)) {
+            await MainActor.run {
+                bleManager.scheduleBackgroundRefresh()
+                bleManager.requestImmediateSync()
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            await MainActor.run {
+                if let state = bleManager.multiState {
+                    SharedBatteryStore.shared.saveMultiState(state)
+                    WidgetCenter.shared.reloadAllTimelines()
+                    let anyOnline = state.packs.contains(where: { $0.isConnected })
+                    bleManager.liveActivity.sync(
+                        multiState: state,
+                        displayName: bleManager.settings.localizedDisplayName,
+                        isAnyPackConnected: anyOnline,
+                        isInForeground: false
+                    )
+                }
+            }
+        }
+    }
+}
