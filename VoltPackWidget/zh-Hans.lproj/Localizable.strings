@@ -69,6 +69,7 @@
 "Cell Overvoltage" = "单体过压";
 "Cell Undervoltage" = "单体欠压";
 "Cell Voltages (%lldS)" = "单体电芯电压（%lld 串）";
+"Cell Δ" = "电芯压差";
 "Charge MOS" = "充电 MOS";
 "Charge Over-Temp" = "充电过温";
 "Charge Overcurrent" = "充电过流";
@@ -100,6 +101,7 @@
 "Debug & Trace" = "调试选项与 Trace";
 "Debug Options & Quick Tests" = "调试选项与快捷测试";
 "Delete Logs (%lld)" = "清理落盘文件（%lld）";
+"Delta" = "压差";
 "Delta %lld mV" = "压差 %lld mV";
 "Demo" = "演示数据";
 "Demo Battery Preview" = "当前演示电池预览";
@@ -233,11 +235,13 @@
 "Pack Overvoltage" = "整组过压";
 "Pack Undervoltage" = "整组欠压";
 "Pack Voltage Diff %.2f V" = "电池压差 %.2f V";
+"Pack Δ" = "组间压差";
 "Persistent" = "持续";
 "Pinned" = "置顶";
 "Power" = "实时功率";
 "Power & Voltage" = "实时功率与电压";
 "Provisional" = "临时允许";
+"Range" = "续航";
 "Recent Ride" = "最近骑行";
 "Recent Rides" = "近期行程";
 "Recent Trips" = "近期行程";
@@ -285,6 +289,7 @@
 "Short aliases appear on Summary and Widgets." = "设置简短别名后，会在首页和小组件中直接显示。";
 "Show All %lld Cells" = "展开全部 %lld 串数值";
 "Signal %lld dBm · %@" = "蓝牙信号 %lld dBm · %@";
+"Speed" = "车速";
 "Speed Band Analysis" = "速度区间分析";
 "Speed Band Breakdown" = "分速度段明细";
 "Sprint" = "极速冲刺";
@@ -302,6 +307,7 @@
 "Tap to open app and sync" = "轻点打开 App 同步蓝牙电量";
 "Tap to sync" = "轻点同步蓝牙电量";
 "Tap to sync battery" = "轻点打开 App 同步电量";
+"Temp" = "温度";
 "Temperature & Cycles" = "温度与循环健康";
 "Temporary (Set Persistent)" = "临时（建议改为持续）";
 "Test Background Banner in 5s (Go Home / Lock)" = "5 秒后测试后台连接横幅（点后回桌面/锁屏）";

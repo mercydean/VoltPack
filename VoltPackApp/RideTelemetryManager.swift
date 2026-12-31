@@ -30,6 +30,7 @@ final class RideTelemetryManager: NSObject, ObservableObject {
     private var sustainedChargingStartedAt: Date?
     private var smoothedDischargeWatts: Double = 0
     private var isBackgroundKeepAliveEnabled: Bool = false
+    private var idleWatchdogTimer: Timer?
 
     /// Accumulated battery Wh since the previous validated GPS displacement segment.
     private var pendingCalibrationWh: Double = 0
@@ -257,23 +258,69 @@ final class RideTelemetryManager: NSObject, ObservableObject {
 
     func setConnectedBackgroundKeepAlive(enabled: Bool) {
         isBackgroundKeepAliveEnabled = enabled
-        guard hasLocationPermission else { return }
+        guard hasLocationPermission else {
+            if !enabled {
+                locationManager.showsBackgroundLocationIndicator = false
+                locationManager.allowsBackgroundLocationUpdates = false
+                locationManager.stopUpdatingLocation()
+            }
+            return
+        }
 
         if enabled {
             if !isTrackingGPS {
-                locationManager.allowsBackgroundLocationUpdates = true
-                locationManager.showsBackgroundLocationIndicator = false
-                locationManager.desiredAccuracy = kCLLocationAccuracyThreeKilometers
-                locationManager.distanceFilter = kCLDistanceFilterNone
-                locationManager.startUpdatingLocation()
-                DiagnosticTraceStore.shared.record(.gps, level: .debug, "Enabled low-power background keep-alive while BLE is connected")
+                // Only use silent background keep-alive when authorized Always; under WhenInUse iOS forces
+                // the blue Dynamic Island location pill continuously even when showsBackgroundLocationIndicator is false.
+                if authorizationStatus == .authorizedAlways {
+                    locationManager.allowsBackgroundLocationUpdates = true
+                    locationManager.showsBackgroundLocationIndicator = false
+                    locationManager.desiredAccuracy = kCLLocationAccuracyThreeKilometers
+                    locationManager.distanceFilter = kCLDistanceFilterNone
+                    locationManager.startUpdatingLocation()
+                    DiagnosticTraceStore.shared.record(.gps, level: .debug, "Enabled silent low-power background keep-alive while BLE is connected")
+                } else {
+                    DiagnosticTraceStore.shared.record(.gps, level: .debug, "Skipped idle background location keep-alive (WhenInUse auth would show persistent location pill)")
+                }
             }
         } else {
-            if !isTrackingGPS && !isManualRidePinned {
-                locationManager.stopUpdatingLocation()
-                DiagnosticTraceStore.shared.record(.gps, level: .debug, "Stopped background keep-alive after disconnect")
-            }
+            stopAllLocationUpdatesForDisconnect(reason: "keep-alive disabled")
         }
+    }
+
+    /// Fully tears down both high-accuracy GPS and background keep-alive when all batteries are disconnected
+    /// so iOS immediately dismisses any Dynamic Island / status-bar location indicator.
+    func stopAllLocationUpdatesForDisconnect(reason: String) {
+        let wasActive = isTrackingGPS || isBackgroundKeepAliveEnabled
+        isBackgroundKeepAliveEnabled = false
+        isManualRidePinned = false
+        isTrackingGPS = false
+        stopIdleWatchdog()
+        currentSpeedKmh = 0
+        lastValidLocation = nil
+        lastLocationTimestamp = nil
+        locationManager.showsBackgroundLocationIndicator = false
+        locationManager.allowsBackgroundLocationUpdates = false
+        locationManager.stopUpdatingLocation()
+        if activeTrip != nil {
+            archiveAndClearActiveTrip()
+        }
+        if wasActive {
+            DiagnosticTraceStore.shared.record(.gps, level: .info, "Stopped all location updates (\(reason))")
+        }
+        onTelemetryUpdated?()
+    }
+
+    private func startIdleWatchdog() {
+        idleWatchdogTimer?.invalidate()
+        idleWatchdogTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.checkIdleAutoSleep(now: Date())
+        }
+    }
+
+    private func stopIdleWatchdog() {
+        idleWatchdogTimer?.invalidate()
+        idleWatchdogTimer = nil
     }
 
     private func startGPSIfAuthorized() {
@@ -287,19 +334,23 @@ final class RideTelemetryManager: NSObject, ObservableObject {
             lastLocationTimestamp = nil
             locationManager.startUpdatingLocation()
             isTrackingGPS = true
+            startIdleWatchdog()
             DiagnosticTraceStore.shared.record(.gps, level: .info, "Started high-accuracy GPS ride tracking")
         }
     }
 
     private func stopGPS() {
+        stopIdleWatchdog()
         if isTrackingGPS {
             isTrackingGPS = false
-            if isBackgroundKeepAliveEnabled && hasLocationPermission {
+            if isBackgroundKeepAliveEnabled && authorizationStatus == .authorizedAlways {
                 locationManager.desiredAccuracy = kCLLocationAccuracyThreeKilometers
                 locationManager.distanceFilter = kCLDistanceFilterNone
                 locationManager.showsBackgroundLocationIndicator = false
-                DiagnosticTraceStore.shared.record(.gps, level: .info, "High-accuracy GPS paused; stepped down to low-power keep-alive")
+                DiagnosticTraceStore.shared.record(.gps, level: .info, "High-accuracy GPS paused; stepped down to silent low-power keep-alive")
             } else {
+                locationManager.showsBackgroundLocationIndicator = false
+                locationManager.allowsBackgroundLocationUpdates = false
                 locationManager.stopUpdatingLocation()
                 DiagnosticTraceStore.shared.record(.gps, level: .info, "GPS stopped to save power")
             }

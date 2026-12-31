@@ -22,6 +22,48 @@ struct BatteryWidgetEntry: TimelineEntry {
     var preciseSOC: Double {
         multiState?.displayPreciseSOC ?? 0
     }
+
+    var speedKmh: Double {
+        multiState?.fuelGauge?.currentSpeedKmh ?? 0
+    }
+
+    var maxTemperature: Double? {
+        snapshot?.maxTemperature
+    }
+
+    var cellDeltaMv: Int? {
+        multiState?.maxCellDiffMillivolts
+    }
+
+    var packSpreadV: Double? {
+        multiState?.packVoltageSpread
+    }
+
+    var compactPowerText: String {
+        let w = abs(snapshot?.powerWatts ?? 0)
+        if w >= 1000 {
+            return String(format: "%.1fkW", w / 1000.0)
+        }
+        return "\(Int(w.rounded()))W"
+    }
+
+    var compactDeltaText: String {
+        if let mv = cellDeltaMv {
+            return "\(mv)mV"
+        }
+        if let spread = packSpreadV {
+            return String(format: "%.2fV", spread)
+        }
+        if let v = snapshot?.voltage {
+            return String(format: "%.1fV", v)
+        }
+        return "--"
+    }
+
+    var compactTempText: String {
+        guard let t = maxTemperature else { return "--" }
+        return String(format: "%.1f°C", t)
+    }
 }
 
 struct BatteryWidgetProvider: TimelineProvider {
@@ -105,7 +147,7 @@ struct BatteryWidgetEntryView: View {
     }
 }
 
-// MARK: - Home Screen Small Widget
+// MARK: - Home Screen Small Widget (6-Metric Glanceable Layout)
 
 private struct SmallHomeBatteryView: View {
     let entry: BatteryWidgetEntry
@@ -113,8 +155,8 @@ private struct SmallHomeBatteryView: View {
     var body: some View {
         Group {
             if let snap = entry.snapshot {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 5) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: snap.chargeState == .charging ? "bolt.batteryblock.fill" : "battery.100")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(snap.accentColor)
@@ -128,22 +170,25 @@ private struct SmallHomeBatteryView: View {
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
+                                .padding(.vertical, 1)
                                 .background(.quaternary, in: Capsule())
                         }
                     }
 
-                    Spacer(minLength: 0)
-
-                    HStack(alignment: .firstTextBaseline, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 2) {
                         Text(String(format: "%.1f", entry.preciseSOC))
-                            .font(.system(size: 32, weight: .bold, design: .rounded).monospacedDigit())
+                            .font(.system(size: 30, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(.primary)
                             .minimumScaleFactor(0.75)
                             .widgetAccentable()
                         Text("%")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
+                        Spacer(minLength: 2)
+                        Text("~\(entry.autoRangeKm)km")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.cyan)
+                            .lineLimit(1)
                     }
 
                     GeometryReader { geo in
@@ -156,40 +201,35 @@ private struct SmallHomeBatteryView: View {
                                 .widgetAccentable()
                         }
                     }
-                    .frame(height: 7)
+                    .frame(height: 6)
 
-                    if entry.packs.count >= 2 {
-                        let split = entry.packs.prefix(2).enumerated().map { idx, p in
-                            "#\(idx + 1) \(Int(p.snapshot.displayPreciseSOC.rounded()))%"
-                        }.joined(separator: " · ")
-                        Text(split)
-                            .font(.system(size: 10, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    // Compact 2x2 glance grid: Speed / Power / Temp / Delta
+                    HStack(spacing: 6) {
+                        smallStatPill(icon: "speedometer", text: String(format: "%.0fkm/h", entry.speedKmh), tint: .teal)
+                        smallStatPill(icon: "bolt.fill", text: entry.compactPowerText, tint: .blue)
+                    }
+                    HStack(spacing: 6) {
+                        smallStatPill(icon: "thermometer.medium", text: entry.compactTempText, tint: .orange)
+                        smallStatPill(icon: "chart.bar.xaxis", text: "Δ\(entry.compactDeltaText)", tint: .indigo)
                     }
 
-                    HStack {
-                        Text("~\(entry.autoRangeKm) km")
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Text(String(format: "%.1fV", snap.voltage))
-                            .font(.caption2.weight(.medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
+                    Spacer(minLength: 0)
 
                     HStack(spacing: 3) {
-                        Text(snap.updatedAt, format: .dateTime.hour().minute())
-                            .font(.system(size: 10).monospacedDigit())
-                        Spacer()
-                        if snap.chargeState == .charging {
-                            Text("Charging")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(snap.accentColor)
-                        } else if let rate = entry.multiState?.fuelGauge?.effectiveWhPerKm {
-                            Text(String(format: "%.0fWh/km", rate))
-                                .font(.system(size: 10).monospacedDigit())
+                        if entry.packs.count >= 2 {
+                            let split = entry.packs.prefix(2).enumerated().map { idx, p in
+                                "#\(idx + 1) \(Int(p.snapshot.displayPreciseSOC.rounded()))%"
+                            }.joined(separator: "·")
+                            Text(split)
+                                .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                                .lineLimit(1)
+                        } else {
+                            Text(String(format: "%.1fV", snap.voltage))
+                                .font(.system(size: 9.5, weight: .medium).monospacedDigit())
                         }
+                        Spacer(minLength: 2)
+                        Text(snap.updatedAt, format: .dateTime.hour().minute())
+                            .font(.system(size: 9.5).monospacedDigit())
                     }
                     .foregroundStyle(.tertiary)
                 }
@@ -213,9 +253,23 @@ private struct SmallHomeBatteryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .containerBackground(.fill.tertiary, for: .widget)
     }
+
+    private func smallStatPill(icon: String, text: String, tint: Color) -> some View {
+        HStack(spacing: 2.5) {
+            Image(systemName: icon)
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(tint)
+            Text(text)
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 }
 
-// MARK: - Home Screen Medium Widget
+// MARK: - Home Screen Medium Widget (6-Metric Cockpit)
 
 private struct MediumHomeBatteryView: View {
     let entry: BatteryWidgetEntry
@@ -223,10 +277,7 @@ private struct MediumHomeBatteryView: View {
     var body: some View {
         Group {
             if let snap = entry.snapshot {
-                let fg = entry.multiState?.fuelGauge
-                let remWh = fg?.remainingWh ?? snap.estimatedRemainingWh
-
-                HStack(spacing: 16) {
+                HStack(spacing: 14) {
                     ZStack {
                         Circle()
                             .stroke(.quaternary, lineWidth: 10)
@@ -248,69 +299,67 @@ private struct MediumHomeBatteryView: View {
                                 .minimumScaleFactor(0.8)
                             Text("~\(entry.autoRangeKm)km")
                                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.cyan)
                         }
                     }
-                    .frame(width: 104, height: 104)
+                    .frame(width: 102, height: 102)
 
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
                             Text(entry.settings.localizedDisplayName)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            Spacer()
+                            Spacer(minLength: 2)
                             Text(snap.chargeState.displayText)
-                                .font(.caption2.weight(.semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(snap.accentColor)
-                                .padding(.horizontal, 7)
+                                .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(snap.accentColor.opacity(0.15), in: Capsule())
                         }
 
                         if entry.packs.count >= 2 {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 5) {
                                 ForEach(Array(entry.packs.prefix(2).enumerated()), id: \.element.id) { idx, pack in
-                                    HStack(spacing: 4) {
+                                    HStack(spacing: 3) {
                                         Circle()
                                             .fill(pack.snapshot.accentColor)
-                                            .frame(width: 6, height: 6)
+                                            .frame(width: 5.5, height: 5.5)
                                         Text("#\(idx + 1)")
-                                            .font(.system(size: 10, weight: .medium))
+                                            .font(.system(size: 9.5, weight: .medium))
                                             .foregroundStyle(.secondary)
                                         Text("\(Int(pack.snapshot.displayPreciseSOC.rounded()))%")
-                                            .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                                            .font(.system(size: 10.5, weight: .bold, design: .rounded).monospacedDigit())
                                             .foregroundStyle(.primary)
                                     }
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
                                     .background(.quaternary, in: Capsule())
                                 }
+                                Spacer(minLength: 0)
+                                Text(snap.updatedAt, format: .dateTime.hour().minute())
+                                    .font(.system(size: 9.5).monospacedDigit())
+                                    .foregroundStyle(.tertiary)
                             }
                         }
 
-                        HStack(spacing: 12) {
-                            widgetMetric(label: L("Voltage"), value: String(format: "%.1fV", snap.voltage))
-                            widgetMetric(label: L("Current"), value: String(format: "%+.1fA", snap.current))
+                        // 2x3 cockpit grid: Range, Speed, Power / Temp, Cell Delta, Pack Spread (or Voltage)
+                        HStack(spacing: 8) {
+                            widgetMetric(label: L("Range"), value: "\(entry.autoRangeKm)km", tint: .cyan)
+                            widgetMetric(label: L("Speed"), value: String(format: "%.0fkm/h", entry.speedKmh), tint: .teal)
+                            widgetMetric(label: L("Power"), value: entry.compactPowerText, tint: .blue)
                         }
 
-                        HStack(spacing: 12) {
-                            widgetMetric(label: L("Remaining Energy"), value: String(format: "%.0fWh", remWh))
+                        HStack(spacing: 8) {
+                            widgetMetric(label: L("Temp"), value: entry.compactTempText, tint: .orange)
+                            widgetMetric(label: L("Delta"), value: entry.compactDeltaText, tint: .indigo)
                             widgetMetric(
-                                label: L("Efficiency"),
-                                value: fg.map { String(format: "%.1fWh/km", $0.effectiveWhPerKm) } ?? String(format: "%.1fAh", snap.remainingAh)
+                                label: entry.packs.count >= 2 ? L("Pack Δ") : L("Voltage"),
+                                value: entry.packSpreadV.map { String(format: "%.2fV", $0) } ?? String(format: "%.1fV", snap.voltage),
+                                tint: .green
                             )
                         }
-
-                        HStack(spacing: 4) {
-                            Text(LF("Synced %@", snap.updatedAt.formatted(.dateTime.hour().minute())))
-                            if let trip = fg?.activeTrip, trip.distanceKm >= 0.1 {
-                                Text(LF("· Trip %.1fkm", trip.distanceKm))
-                            }
-                        }
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
                     }
                 }
             } else {
@@ -341,15 +390,17 @@ private struct MediumHomeBatteryView: View {
         .containerBackground(.fill.tertiary, for: .widget)
     }
 
-    private func widgetMetric(label: String, value: String) -> some View {
+    private func widgetMetric(label: String, value: String, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(tint.opacity(0.9))
+                .lineLimit(1)
             Text(value)
-                .font(.caption.weight(.semibold).monospacedDigit())
+                .font(.system(size: 11.5, weight: .bold).monospacedDigit())
                 .foregroundStyle(.primary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -396,12 +447,14 @@ private struct LockScreenRectangularView: View {
                     HStack(spacing: 4) {
                         Image(systemName: snap.chargeState == .charging ? "bolt.fill" : "battery.100")
                             .font(.caption2.weight(.bold))
-                        Text(entry.settings.localizedDisplayName)
-                            .font(.caption2.weight(.semibold))
-                            .lineLimit(1)
-                        Spacer()
                         Text(String(format: "%.1f%%", entry.preciseSOC))
                             .font(.caption.weight(.bold).monospacedDigit())
+                        Text("· ~\(entry.autoRangeKm)km")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                        Spacer()
+                        Text(snap.updatedAt, format: .dateTime.hour().minute())
+                            .font(.system(size: 9.5).monospacedDigit())
+                            .opacity(0.75)
                     }
 
                     Gauge(value: max(0, min(100, entry.preciseSOC)), in: 0...100) {
@@ -409,14 +462,10 @@ private struct LockScreenRectangularView: View {
                     }
                     .gaugeStyle(.accessoryLinear)
 
-                    HStack {
-                        Text(String(format: "%.1fV · ~%dkm", snap.voltage, entry.autoRangeKm))
-                            .font(.caption2.monospacedDigit())
-                        Spacer()
-                        Text(snap.updatedAt, format: .dateTime.hour().minute())
-                            .font(.system(size: 10).monospacedDigit())
-                            .opacity(0.75)
-                    }
+                    Text("\(Int(entry.speedKmh.rounded()))km/h · \(entry.compactPowerText) · \(entry.compactTempText) · Δ\(entry.compactDeltaText)")
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 2) {

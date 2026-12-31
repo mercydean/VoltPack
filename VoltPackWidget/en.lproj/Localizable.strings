@@ -69,6 +69,7 @@
 "Cell Overvoltage" = "Cell Overvoltage";
 "Cell Undervoltage" = "Cell Undervoltage";
 "Cell Voltages (%lldS)" = "Cell Voltages (%lldS)";
+"Cell Δ" = "Cell Δ";
 "Charge MOS" = "Charge MOS";
 "Charge Over-Temp" = "Charge Over-Temp";
 "Charge Overcurrent" = "Charge Overcurrent";
@@ -100,6 +101,7 @@
 "Debug & Trace" = "Debug & Trace";
 "Debug Options & Quick Tests" = "Debug Options & Quick Tests";
 "Delete Logs (%lld)" = "Delete Logs (%lld)";
+"Delta" = "Delta";
 "Delta %lld mV" = "Delta %lld mV";
 "Demo" = "Demo";
 "Demo Battery Preview" = "Demo Battery Preview";
@@ -233,11 +235,13 @@
 "Pack Overvoltage" = "Pack Overvoltage";
 "Pack Undervoltage" = "Pack Undervoltage";
 "Pack Voltage Diff %.2f V" = "Pack Voltage Diff %.2f V";
+"Pack Δ" = "Pack Δ";
 "Persistent" = "Persistent";
 "Pinned" = "Pinned";
 "Power" = "Power";
 "Power & Voltage" = "Power & Voltage";
 "Provisional" = "Provisional";
+"Range" = "Range";
 "Recent Ride" = "Recent Ride";
 "Recent Rides" = "Recent Rides";
 "Recent Trips" = "Recent Trips";
@@ -285,6 +289,7 @@
 "Short aliases appear on Summary and Widgets." = "Short aliases appear on Summary and Widgets.";
 "Show All %lld Cells" = "Show All %lld Cells";
 "Signal %lld dBm · %@" = "Signal %lld dBm · %@";
+"Speed" = "Speed";
 "Speed Band Analysis" = "Speed Band Analysis";
 "Speed Band Breakdown" = "Speed Band Breakdown";
 "Sprint" = "Sprint";
@@ -302,6 +307,7 @@
 "Tap to open app and sync" = "Tap to open app and sync";
 "Tap to sync" = "Tap to sync";
 "Tap to sync battery" = "Tap to sync battery";
+"Temp" = "Temp";
 "Temperature & Cycles" = "Temperature & Cycles";
 "Temporary (Set Persistent)" = "Temporary (Set Persistent)";
 "Test Background Banner in 5s (Go Home / Lock)" = "Test Background Banner in 5s (Go Home / Lock)";

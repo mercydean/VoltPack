@@ -72,6 +72,9 @@ final class LiveActivityManager: ObservableObject {
             packCount: multiState.packs.count,
             pack1SOC: multiState.packs.first.map { Int($0.snapshot.displayPreciseSOC.rounded()) },
             pack2SOC: multiState.packs.count >= 2 ? Int(multiState.packs[1].snapshot.displayPreciseSOC.rounded()) : nil,
+            maxTemperature: merged.maxTemperature,
+            cellDiffMillivolts: multiState.maxCellDiffMillivolts,
+            packVoltageSpread: multiState.packVoltageSpread,
             isLowBattery: isLow,
             updatedAt: Date()
         )
@@ -217,6 +220,8 @@ final class LiveActivityManager: ObservableObject {
             if abs(prev.absPowerWatts - state.absPowerWatts) >= 15 { return true }
             if abs(prev.speedKmh - state.speedKmh) >= 2.0 { return true }
             if abs(prev.voltage - state.voltage) >= 0.15 { return true }
+            if abs((prev.maxTemperature ?? 0) - (state.maxTemperature ?? 0)) >= 0.5 { return true }
+            if abs((prev.cellDiffMillivolts ?? 0) - (state.cellDiffMillivolts ?? 0)) >= 5 { return true }
             if prev.isConnected != state.isConnected || prev.isCharging != state.isCharging || prev.isLowBattery != state.isLowBattery {
                 return true
             }

@@ -222,6 +222,7 @@ final class BLEBatteryManager: NSObject, ObservableObject {
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var backgroundTaskEndWork: DispatchWorkItem?
     private var backgroundTaskDeadline: Date = .distantPast
+    private var disconnectLocationStopWork: DispatchWorkItem?
 
     private var lastWidgetReloadAt: Date = .distantPast
     private var lastWidgetSignature: String = ""
@@ -694,6 +695,8 @@ final class BLEBatteryManager: NSObject, ObservableObject {
             stopAutoDiscoveryScan()
             if anyOnline {
                 rideTelemetry.setConnectedBackgroundKeepAlive(enabled: true)
+            } else {
+                rideTelemetry.stopAllLocationUpdatesForDisconnect(reason: "backgrounded while offline")
             }
             if let current = multiState {
                 SharedBatteryStore.shared.saveMultiState(current)
@@ -854,6 +857,7 @@ final class BLEBatteryManager: NSObject, ObservableObject {
             markSessionConnected(session)
             liveActivity.cancelDisconnectAutoEnd()
             alertManager.cancelScheduledBackgroundConnectClear()
+            cancelScheduledDisconnectLocationStop()
             rideTelemetry.setConnectedBackgroundKeepAlive(enabled: true)
             if session.writeCharacteristic != nil && session.notifyCharacteristic != nil {
                 enqueueCommand(.basicInfo, for: session, urgent: true)
@@ -1003,6 +1007,7 @@ final class BLEBatteryManager: NSObject, ObservableObject {
         markSessionConnected(session)
         liveActivity.cancelDisconnectAutoEnd()
         alertManager.cancelScheduledBackgroundConnectClear()
+        cancelScheduledDisconnectLocationStop()
         rideTelemetry.setConnectedBackgroundKeepAlive(enabled: true)
 
         if alertManager.authorizationStatus == .notDetermined {
@@ -1953,6 +1958,11 @@ final class BLEBatteryManager: NSObject, ObservableObject {
         checkAndScheduleLiveActivityAutoEndIfAllOffline(immediate: false)
     }
 
+    private func cancelScheduledDisconnectLocationStop() {
+        disconnectLocationStopWork?.cancel()
+        disconnectLocationStopWork = nil
+    }
+
     private func checkAndScheduleLiveActivityAutoEndIfAllOffline(immediate: Bool) {
         guard multiState?.isDemoData != true else { return }
         let anyRawConnected = settings.boundDevices.contains { bound in
@@ -1966,19 +1976,23 @@ final class BLEBatteryManager: NSObject, ObservableObject {
                 reason: immediate ? "disconnected manually" : "all packs disconnected for 18s"
             )
             alertManager.scheduleClearBackgroundConnectNotification(after: grace)
+            cancelScheduledDisconnectLocationStop()
             if grace <= 0.1 {
-                rideTelemetry.setConnectedBackgroundKeepAlive(enabled: false)
+                rideTelemetry.stopAllLocationUpdatesForDisconnect(reason: "manual disconnect")
             } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + grace) { [weak self] in
+                let work = DispatchWorkItem { [weak self] in
                     guard let self else { return }
+                    self.disconnectLocationStopWork = nil
                     let stillOffline = !self.settings.boundDevices.contains { bound in
                         guard let u = UUID(uuidString: bound.id) else { return false }
                         return self.sessions[u]?.rawState == .connected
                     }
                     if stillOffline {
-                        self.rideTelemetry.setConnectedBackgroundKeepAlive(enabled: false)
+                        self.rideTelemetry.stopAllLocationUpdatesForDisconnect(reason: "all packs offline for 18s")
                     }
                 }
+                disconnectLocationStopWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + grace, execute: work)
             }
         }
     }
@@ -2041,6 +2055,7 @@ extension BLEBatteryManager: CBCentralManagerDelegate {
                     markSessionConnected(session)
                     liveActivity.cancelDisconnectAutoEnd()
                     alertManager.cancelScheduledBackgroundConnectClear()
+                    cancelScheduledDisconnectLocationStop()
                     rideTelemetry.setConnectedBackgroundKeepAlive(enabled: true)
                     log("[\(label)] Restored connected state; re-attaching GATT channel")
                     attachCachedCharacteristicsOrDiscover(for: restored, session: session)
@@ -2073,7 +2088,8 @@ extension BLEBatteryManager: CBCentralManagerDelegate {
                 liveActivity.stopAll(reason: "Bluetooth powered off")
                 alertManager.clearBackgroundConnectNotification(resetLatch: true)
             }
-            rideTelemetry.setConnectedBackgroundKeepAlive(enabled: false)
+            cancelScheduledDisconnectLocationStop()
+            rideTelemetry.stopAllLocationUpdatesForDisconnect(reason: "Bluetooth powered off")
             refreshAggregateConnectionState()
         default:
             refreshAggregateConnectionState()

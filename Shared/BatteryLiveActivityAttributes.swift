@@ -26,6 +26,12 @@ struct BatteryLiveActivityAttributes: ActivityAttributes {
         var pack1SOC: Int?
         /// Pack #2 SOC (%).
         var pack2SOC: Int?
+        /// Highest NTC temperature across packs (°C).
+        var maxTemperature: Double?
+        /// Maximum intra-pack cell voltage delta (mV).
+        var cellDiffMillivolts: Int?
+        /// Voltage difference between parallel packs (V), nil for single pack.
+        var packVoltageSpread: Double?
         /// Whether low-battery warning threshold has been reached.
         var isLowBattery: Bool
         /// Timestamp of the last telemetry update.
@@ -46,6 +52,21 @@ struct BatteryLiveActivityAttributes: ActivityAttributes {
                 return String(format: "%.1fkW", w / 1000.0)
             }
             return "\(Int(w.rounded()))W"
+        }
+
+        var compactTempText: String {
+            guard let t = maxTemperature else { return "--" }
+            return String(format: "%.1f°C", t)
+        }
+
+        var compactDeltaText: String {
+            if let mv = cellDiffMillivolts {
+                return "\(mv)mV"
+            }
+            if let spread = packVoltageSpread {
+                return String(format: "%.2fV", spread)
+            }
+            return "--"
         }
 
         var statusLabel: String {

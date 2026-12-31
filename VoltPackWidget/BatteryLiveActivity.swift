@@ -2,7 +2,8 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-/// Dynamic Island and Lock Screen Live Activity displaying live SOC, range, power, speed, and pack split.
+/// Dynamic Island and Lock Screen Live Activity displaying all 6 core metrics at a glance:
+/// SOC, estimated range, speed, power, temperature, and voltage delta.
 struct BatteryLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: BatteryLiveActivityAttributes.self) { context in
@@ -81,7 +82,7 @@ struct BatteryLiveActivityWidget: Widget {
                 }
 
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 7) {
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Capsule().fill(Color.white.opacity(0.16))
@@ -92,29 +93,43 @@ struct BatteryLiveActivityWidget: Widget {
                         }
                         .frame(height: 6)
 
-                        HStack(spacing: 10) {
-                            Text(String(format: "%.1fV · %+.1fA", s.voltage, s.current))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.82))
-
-                            if s.speedKmh >= 1.5 {
-                                Text(String(format: "%.0f km/h", s.speedKmh))
+                        HStack(spacing: 8) {
+                            HStack(spacing: 2.5) {
+                                Image(systemName: "speedometer")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.teal)
+                                Text(String(format: "%.0fkm/h", s.speedKmh))
                                     .font(.caption2.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(Color.teal)
+                                    .foregroundStyle(.white)
                             }
 
-                            Spacer()
+                            HStack(spacing: 2) {
+                                Image(systemName: "thermometer.medium")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.orange)
+                                Text(s.compactTempText)
+                                    .font(.caption2.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.88))
+                            }
+
+                            Text("Δ\(s.compactDeltaText)")
+                                .font(.caption2.weight(.medium).monospacedDigit())
+                                .foregroundStyle(.indigo)
+
+                            Spacer(minLength: 2)
 
                             if let p1 = s.pack1SOC, let p2 = s.pack2SOC, s.packCount >= 2 {
                                 Text("#1 \(p1)% · #2 \(p2)%")
                                     .font(.caption2.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.88))
+                                    .foregroundStyle(.white.opacity(0.85))
                             } else {
-                                Text(s.updatedAt, format: .dateTime.hour().minute())
+                                Text(String(format: "%.1fV", s.voltage))
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
                         }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                     }
                     .padding(.horizontal, 6)
                     .padding(.bottom, 2)
@@ -131,13 +146,22 @@ struct BatteryLiveActivityWidget: Widget {
                 .padding(.leading, 2)
             } compactTrailing: {
                 HStack(spacing: 3) {
-                    Text("\(s.estimatedRangeKm)km")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.white)
-                    if s.absPowerWatts >= 40 {
-                        Text("·\(s.compactPowerText)")
+                    if s.speedKmh >= 2.0 {
+                        Text("\(Int(s.speedKmh.rounded()))km/h")
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.teal)
+                        Text("·\(s.estimatedRangeKm)km")
                             .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit())
-                            .foregroundStyle(tint)
+                            .foregroundStyle(.white)
+                    } else {
+                        Text("\(s.estimatedRangeKm)km")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.white)
+                        if s.absPowerWatts >= 40 {
+                            Text("·\(s.compactPowerText)")
+                                .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit())
+                                .foregroundStyle(tint)
+                        }
                     }
                 }
                 .padding(.trailing, 2)
@@ -181,7 +205,7 @@ private struct LockScreenLiveActivityView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
                 HStack(spacing: 6) {
                     Image(systemName: state.isCharging ? "bolt.batteryblock.fill" : "battery.100")
@@ -190,6 +214,7 @@ private struct LockScreenLiveActivityView: View {
                     Text(displayName)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
+                        .lineLimit(1)
                     Text(state.statusLabel)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(tint)
@@ -197,7 +222,7 @@ private struct LockScreenLiveActivityView: View {
                         .padding(.vertical, 2)
                         .background(tint.opacity(0.15), in: Capsule())
                 }
-                Spacer()
+                Spacer(minLength: 4)
                 Text(state.updatedAt, format: .dateTime.hour().minute())
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -213,25 +238,12 @@ private struct LockScreenLiveActivityView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Spacer()
+                Spacer(minLength: 6)
 
-                HStack(spacing: 14) {
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text("Remaining")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                        Text("\(state.estimatedRangeKm) km")
-                            .font(.subheadline.weight(.bold).monospacedDigit())
-                            .foregroundStyle(.primary)
-                    }
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text("Power")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                        Text(state.compactPowerText)
-                            .font(.subheadline.weight(.bold).monospacedDigit())
-                            .foregroundStyle(tint)
-                    }
+                HStack(spacing: 12) {
+                    lockHeroMetric(label: L("Range"), value: "\(state.estimatedRangeKm) km", color: .cyan)
+                    lockHeroMetric(label: L("Speed"), value: String(format: "%.0f km/h", state.speedKmh), color: .teal)
+                    lockHeroMetric(label: L("Power"), value: state.compactPowerText, color: tint)
                 }
             }
 
@@ -243,25 +255,56 @@ private struct LockScreenLiveActivityView: View {
                         .frame(width: max(8, geo.size.width * CGFloat(max(0, min(100, state.preciseSOC))) / 100.0))
                 }
             }
-            .frame(height: 7)
+            .frame(height: 6.5)
 
-            HStack {
-                Text(String(format: "%.1fV · %+.1fA", state.voltage, state.current))
+            // Secondary telemetry row: Temp, Voltage Delta, Pack Voltage, Dual-Pack Split
+            HStack(spacing: 8) {
+                HStack(spacing: 2.5) {
+                    Image(systemName: "thermometer.medium")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.orange)
+                    Text(state.compactTempText)
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                }
+
+                HStack(spacing: 2) {
+                    Text("Δ")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.indigo)
+                    Text(state.compactDeltaText)
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                }
+
+                Text(String(format: "%.1fV", state.voltage))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
-                if state.speedKmh >= 1.5 {
-                    Text(String(format: "· %.0f km/h", state.speedKmh))
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(Color.teal)
-                }
-                Spacer()
+
+                Spacer(minLength: 2)
+
                 if let p1 = state.pack1SOC, let p2 = state.pack2SOC, state.packCount >= 2 {
                     Text("#1 \(p1)% · #2 \(p2)%")
                         .font(.caption2.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
         }
         .padding(14)
+    }
+
+    private func lockHeroMetric(label: String, value: String, color: Color) -> some View {
+        VStack(alignment: .trailing, spacing: 1) {
+            Text(label)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
     }
 }

@@ -591,6 +591,11 @@ struct MultiBatteryState: Codable, Equatable {
         }
     }
 
+    /// Worst (maximum) intra-pack cell voltage delta (mV) across all packs.
+    var maxCellDiffMillivolts: Int? {
+        packs.compactMap { $0.snapshot.cellDiffMillivolts }.max()
+    }
+
     /// Computes capacity-weighted merged telemetry across all bound packs.
     var mergedSnapshot: BatterySnapshot? {
         guard !packs.isEmpty else { return nil }

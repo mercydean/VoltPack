@@ -515,6 +515,19 @@ struct SummaryTabView: View {
         let preciseSOC = state.displayPreciseSOC
         let remWh = state.fuelGauge?.remainingWh ?? merged.estimatedRemainingWh
         let timeText = merged.updatedAt.formatted(.dateTime.hour().minute())
+        let speed = state.isDemoData
+            ? (state.fuelGauge?.currentSpeedKmh ?? 0)
+            : rideTelemetry.currentSpeedKmh
+        let absPower = abs(merged.powerWatts)
+        let powerText = absPower >= 1000
+            ? String(format: "%.1f kW", absPower / 1000.0)
+            : "\(Int(absPower.rounded())) W"
+        let tempText = merged.maxTemperature.map { String(format: "%.1f°C", $0) } ?? "--"
+        let cellDeltaText = state.maxCellDiffMillivolts.map { "\($0) mV" } ?? "--"
+        let packSpreadText = state.packVoltageSpread.map { String(format: "%.2f V", $0) } ?? String(format: "%.1f V", merged.voltage)
+        let isHighTemp = (merged.maxTemperature ?? 25) > 45
+        let isHighCellDelta = (state.maxCellDiffMillivolts ?? 0) >= 30
+        let isHighPackSpread = (state.packVoltageSpread ?? 0) >= 0.5
 
         return Button {
             selectedTab = 2
@@ -567,6 +580,49 @@ struct SummaryTabView: View {
                         )
                     }
 
+                    Divider()
+
+                    // Unified 6-metric cockpit: Range, Speed, Power, Temp, Cell Delta, Pack Spread / Voltage
+                    let cols = [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())]
+                    LazyVGrid(columns: cols, alignment: .leading, spacing: 10) {
+                        heroMetricCell(
+                            icon: "road.lanes",
+                            label: L("Range"),
+                            value: "\(state.autoEstimatedRangeKm) km",
+                            tint: .cyan
+                        )
+                        heroMetricCell(
+                            icon: "speedometer",
+                            label: L("Speed"),
+                            value: String(format: "%.1f km/h", speed),
+                            tint: .teal
+                        )
+                        heroMetricCell(
+                            icon: merged.chargeState == .charging ? "bolt.fill" : "waveform.path.ecg",
+                            label: L("Power"),
+                            value: powerText,
+                            tint: .blue
+                        )
+                        heroMetricCell(
+                            icon: "thermometer.medium",
+                            label: L("Temp"),
+                            value: tempText,
+                            tint: isHighTemp ? .red : .orange
+                        )
+                        heroMetricCell(
+                            icon: "chart.bar.xaxis",
+                            label: L("Cell Δ"),
+                            value: cellDeltaText,
+                            tint: isHighCellDelta ? .orange : .indigo
+                        )
+                        heroMetricCell(
+                            icon: state.packs.count >= 2 ? "arrow.left.arrow.right" : "bolt.circle",
+                            label: state.packs.count >= 2 ? L("Pack Δ") : L("Voltage"),
+                            value: packSpreadText,
+                            tint: isHighPackSpread ? .orange : .green
+                        )
+                    }
+
                     if state.packs.count >= 2 {
                         Divider()
                         HStack(spacing: 12) {
@@ -599,6 +655,25 @@ struct SummaryTabView: View {
             }
         }
         .buttonStyle(.plain)
+    }
+
+    private func heroMetricCell(icon: String, label: String, value: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(tint)
+                Text(label)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Text(value)
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
     }
 
     private func rangeCapsulesCard(state: MultiBatteryState, merged: BatterySnapshot) -> some View {
