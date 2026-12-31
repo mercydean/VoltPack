@@ -272,6 +272,31 @@ struct PackDetailView: View {
                 }
 
                 if let bound = boundDevice {
+                    NavigationLink {
+                        BMSConfigProbeView(packID: packID, packName: bound.displayLabel)
+                    } label: {
+                        AppleHealthCard {
+                            HStack(spacing: 12) {
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(.indigo)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("BMS Configuration (Read-Only)")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text("Probe hardware version, balancing, and EEPROM support")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+
                     AppleHealthCard {
                         VStack(spacing: 10) {
                             HStack(spacing: 10) {
@@ -429,6 +454,204 @@ struct PackDetailView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
+    }
+}
+
+// MARK: - Read-Only BMS Configuration Probe View
+
+struct BMSConfigProbeView: View {
+    @EnvironmentObject private var bleManager: BLEBatteryManager
+
+    let packID: String
+    let packName: String
+
+    @State private var copiedReport = false
+
+    private var probe: BMSConfigProbeResult? {
+        bleManager.bmsConfigProbes[packID]
+    }
+
+    private var isConnected: Bool {
+        bleManager.connectionState(for: packID) == .connected
+    }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 10) {
+                    if probe?.isProbing == true {
+                        ProgressView()
+                    } else {
+                        Image(systemName: statusIcon)
+                            .font(.title3)
+                            .foregroundStyle(statusColor)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(statusHeadline)
+                            .font(.subheadline.weight(.semibold))
+                        Text(statusSubtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                Button {
+                    bleManager.probeBMSConfiguration(packID: packID)
+                } label: {
+                    Label(probe?.isProbing == true ? L("Probing...") : L("Probe BMS Registers (Read-Only)"), systemImage: "magnifyingglass")
+                }
+                .disabled(!isConnected || probe?.isProbing == true)
+
+                if let probe, !probe.entries.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = probe.formattedReport
+                        copiedReport = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copiedReport = false }
+                    } label: {
+                        Label(copiedReport ? L("Report Copied") : L("Copy Probe Report"), systemImage: "doc.on.doc")
+                    }
+                }
+            } header: {
+                Text("Interface Compatibility")
+            } footer: {
+                Text("Read-only probe only. Exits factory session without saving so EEPROM is never modified.")
+            }
+
+            if let probe {
+                if probe.hardwareVersion != nil || probe.designCapacityAh != nil || probe.configuredCellCount != nil {
+                    Section("Hardware & Capacity") {
+                        if let hw = probe.hardwareVersion {
+                            LabeledContent("Hardware Version", value: hw)
+                        }
+                        if let cells = probe.configuredCellCount {
+                            LabeledContent("Series Cells", value: "\(cells)S")
+                        }
+                        if let cap = probe.designCapacityAh {
+                            LabeledContent("Design Capacity", value: String(format: "%.2f Ah", cap))
+                        }
+                        if let cyc = probe.cycleCapacityAh {
+                            LabeledContent("Cycle Capacity", value: String(format: "%.2f Ah", cyc))
+                        }
+                        if let fullV = probe.fullCellVoltageV {
+                            LabeledContent("Full Cell Voltage", value: String(format: "%.3f V", fullV))
+                        }
+                        if let cutV = probe.cutoffCellVoltageV {
+                            LabeledContent("Cutoff Cell Voltage", value: String(format: "%.3f V", cutV))
+                        }
+                    }
+                }
+
+                if probe.balanceEnabled != nil || probe.balanceStartMv != nil || probe.balancePrecisionMv != nil {
+                    Section("Cell Balancing") {
+                        if let enabled = probe.balanceEnabled {
+                            LabeledContent("Balance Function", value: enabled ? L("On") : L("Off"))
+                        }
+                        if let chargeOnly = probe.chargeOnlyBalance {
+                            LabeledContent("Balance Mode", value: chargeOnly ? L("Charge Only") : L("Static + Charge"))
+                        }
+                        if let startMv = probe.balanceStartMv {
+                            LabeledContent("Start Voltage", value: "\(startMv) mV")
+                        }
+                        if let winMv = probe.balancePrecisionMv {
+                            LabeledContent("Balance Window", value: "\(winMv) mV")
+                        }
+                    }
+                }
+
+                if probe.packOvervoltageV != nil || probe.cellOvervoltageV != nil || probe.dischargeOvercurrentA != nil {
+                    Section("Protection Thresholds") {
+                        if let v = probe.packOvervoltageV {
+                            LabeledContent("Pack Overvoltage", value: String(format: "%.2f V", v))
+                        }
+                        if let v = probe.packUndervoltageV {
+                            LabeledContent("Pack Undervoltage", value: String(format: "%.2f V", v))
+                        }
+                        if let v = probe.cellOvervoltageV {
+                            LabeledContent("Cell Overvoltage", value: String(format: "%.3f V", v))
+                        }
+                        if let v = probe.cellUndervoltageV {
+                            LabeledContent("Cell Undervoltage", value: String(format: "%.3f V", v))
+                        }
+                        if let a = probe.chargeOvercurrentA {
+                            LabeledContent("Charge Overcurrent", value: String(format: "%.1f A", a))
+                        }
+                        if let a = probe.dischargeOvercurrentA {
+                            LabeledContent("Discharge Overcurrent", value: String(format: "%.1f A", a))
+                        }
+                    }
+                }
+
+                if !probe.entries.isEmpty {
+                    Section(LF("Raw Register Responses (%lld)", probe.entries.count)) {
+                        ForEach(probe.entries) { entry in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text("\(entry.registerHex) · \(entry.name)")
+                                        .font(.caption.weight(.semibold).monospaced())
+                                    Spacer()
+                                    Text(entry.isOK ? entry.decodedValue : (entry.status.map { String(format: "ERR 0x%02X", $0) } ?? "TIMEOUT"))
+                                        .font(.caption.weight(.medium).monospacedDigit())
+                                        .foregroundStyle(entry.isOK ? Color.green : Color.orange)
+                                }
+                                if !entry.payloadHex.isEmpty {
+                                    Text(entry.payloadHex)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            .padding(.vertical, 1)
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("BMS Configuration")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if isConnected && probe == nil {
+                bleManager.probeBMSConfiguration(packID: packID)
+            }
+        }
+    }
+
+    private var statusIcon: String {
+        guard let probe else { return "antenna.radiowaves.left.and.right" }
+        if probe.errorMessage != nil { return "exclamationmark.triangle.fill" }
+        if probe.isConfigInterfaceOpen { return "checkmark.seal.fill" }
+        return "lock.shield.fill"
+    }
+
+    private var statusColor: Color {
+        guard let probe else { return .secondary }
+        if probe.errorMessage != nil { return .orange }
+        if probe.isConfigInterfaceOpen { return .green }
+        return .orange
+    }
+
+    private var statusHeadline: String {
+        if !isConnected { return L("Battery Offline") }
+        guard let probe else { return L("Ready to Probe") }
+        if probe.isProbing { return L("Probing BMS Registers...") }
+        if let err = probe.errorMessage { return err }
+        if probe.isConfigInterfaceOpen { return L("Standard JBD Config Interface Open") }
+        if probe.hardwareVersion != nil { return L("EEPROM Locked by Firmware") }
+        return L("No Standard Config Response")
+    }
+
+    private var statusSubtitle: String {
+        guard let probe else {
+            return L("Tap below to check whether this BMS exposes standard JBD config registers.")
+        }
+        if probe.isProbing {
+            return LF("Read %lld register(s) so far...", probe.entries.count)
+        }
+        if probe.isConfigInterfaceOpen {
+            return LF("Successfully read %lld EEPROM registers (zero writes).", probe.eepromReadableCount)
+        }
+        return L("Copy the probe report to inspect exact firmware responses.")
     }
 }
 

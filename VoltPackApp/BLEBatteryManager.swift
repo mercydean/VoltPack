@@ -134,6 +134,36 @@ private final class BatterySession {
     var lastLoggedRSSI: Int? = nil
     /// Tracks whether the RSOC anchor divergence notice was logged for this session.
     var loggedRSOCAnchorNotice: Bool = false
+    /// Active read-only BMS EEPROM configuration probe state (nil when idle).
+    var activeConfigProbe: ConfigProbeContext? = nil
+
+    enum ConfigProbeStep {
+        case read(UInt8, String)
+        case enterFactory
+        case exitFactoryNoSave
+
+        var expectedCommand: UInt8 {
+            switch self {
+            case .read(let reg, _): return reg
+            case .enterFactory: return 0x00
+            case .exitFactoryNoSave: return 0x01
+            }
+        }
+    }
+
+    final class ConfigProbeContext {
+        var remainingSteps: [ConfigProbeStep]
+        var currentStep: ConfigProbeStep?
+        var didSendFactoryEnter: Bool = false
+        var consecutiveEEPROMFailures: Int = 0
+        var stepTimeoutWork: DispatchWorkItem?
+        var result: BMSConfigProbeResult
+
+        init(steps: [ConfigProbeStep], result: BMSConfigProbeResult) {
+            self.remainingSteps = steps
+            self.result = result
+        }
+    }
 
     init(id: UUID, displayName: String, preferredProtocol: BMSProtocolType?) {
         self.id = id
@@ -151,6 +181,9 @@ private final class BatterySession {
         interCommandDelayWork = nil
         startupFallbackWork?.cancel()
         startupFallbackWork = nil
+        activeConfigProbe?.stepTimeoutWork?.cancel()
+        activeConfigProbe?.stepTimeoutWork = nil
+        activeConfigProbe = nil
         inFlightCommand = nil
         inFlightSentAt = nil
         inFlightRetries = 0
@@ -195,6 +228,7 @@ final class BLEBatteryManager: NSObject, ObservableObject {
     @Published var settings: BatteryUserSettings
     @Published var debugLogs: [String] = []
     @Published var lastErrorMessage: String?
+    @Published var bmsConfigProbes: [String: BMSConfigProbeResult] = [:]
 
     let fuelGauge = SoftwareFuelGauge()
     let rideTelemetry = RideTelemetryManager()
@@ -728,6 +762,309 @@ final class BLEBatteryManager: NSObject, ObservableObject {
         debugLogs.removeAll()
     }
 
+    // MARK: - Read-Only BMS Configuration Probe (Zero EEPROM Writes)
+
+    func probeBMSConfiguration(packID: String) {
+        guard let uuid = UUID(uuidString: packID),
+              let session = sessions[uuid] else {
+            return
+        }
+        let label = boundDevice(for: uuid)?.displayLabel ?? session.displayName
+
+        guard let peripheral = session.peripheral,
+              peripheral.state == .connected,
+              session.writeCharacteristic != nil else {
+            var offline = BMSConfigProbeResult(packID: packID, packName: label, protocolType: session.activeProtocol)
+            offline.isProbing = false
+            offline.errorMessage = L("Battery is not connected. Move closer and try again.")
+            bmsConfigProbes[packID] = offline
+            return
+        }
+
+        guard session.activeProtocol == .jbd else {
+            var unsupported = BMSConfigProbeResult(packID: packID, packName: label, protocolType: session.activeProtocol)
+            unsupported.isProbing = false
+            unsupported.errorMessage = L("Read-only EEPROM inspection is currently supported for JBD BMS packs.")
+            bmsConfigProbes[packID] = unsupported
+            return
+        }
+
+        // Cancel any previous probe cleanly and pause normal polling for this pack while probing.
+        session.activeConfigProbe?.stepTimeoutWork?.cancel()
+        session.commandTimeoutWork?.cancel()
+        session.commandTimeoutWork = nil
+        session.interCommandDelayWork?.cancel()
+        session.interCommandDelayWork = nil
+        session.inFlightCommand = nil
+        session.commandQueue.removeAll()
+        session.jbdAssembler.reset()
+
+        var initial = BMSConfigProbeResult(packID: packID, packName: label, protocolType: session.activeProtocol)
+        initial.isProbing = true
+        initial.probedAt = Date()
+        bmsConfigProbes[packID] = initial
+
+        let steps: [BatterySession.ConfigProbeStep] = [
+            .read(0x05, "Hardware Version"),
+            .enterFactory,
+            .read(0x10, "Design Capacity"),
+            .read(0x11, "Cycle Capacity"),
+            .read(0x12, "Full Cell Voltage"),
+            .read(0x13, "Cutoff Cell Voltage"),
+            .read(0x20, "Pack OV"),
+            .read(0x22, "Pack UV"),
+            .read(0x24, "Cell OV"),
+            .read(0x26, "Cell UV"),
+            .read(0x28, "Charge OC"),
+            .read(0x29, "Discharge OC"),
+            .read(0x2A, "Balance Start"),
+            .read(0x2B, "Balance Window"),
+            .read(0x2D, "Function Config"),
+            .read(0x2F, "Cell Count"),
+            .exitFactoryNoSave
+        ]
+
+        let ctx = BatterySession.ConfigProbeContext(steps: steps, result: initial)
+        session.activeConfigProbe = ctx
+        traceStore.record(.proto, level: .info, "[\(label)] Starting read-only JBD BMS configuration probe (\(steps.count) steps, zero EEPROM writes)")
+        advanceConfigProbe(for: session)
+    }
+
+    private func advanceConfigProbe(for session: BatterySession) {
+        guard let ctx = session.activeConfigProbe,
+              let peripheral = session.peripheral,
+              peripheral.state == .connected,
+              let writeChar = session.writeCharacteristic else {
+            finishConfigProbe(for: session, error: L("Bluetooth link disconnected during probe."))
+            return
+        }
+
+        ctx.stepTimeoutWork?.cancel()
+        ctx.stepTimeoutWork = nil
+
+        guard !ctx.remainingSteps.isEmpty else {
+            finishConfigProbe(for: session, error: nil)
+            return
+        }
+
+        let step = ctx.remainingSteps.removeFirst()
+        ctx.currentStep = step
+
+        let packet: Data
+        let timeoutSec: TimeInterval
+        switch step {
+        case .read(let reg, _):
+            packet = JBDProtocol.buildRawReadCommand(register: reg)
+            timeoutSec = 1.6
+        case .enterFactory:
+            ctx.didSendFactoryEnter = true
+            packet = JBDProtocol.buildFactoryModeEnter()
+            timeoutSec = 1.4
+        case .exitFactoryNoSave:
+            guard ctx.didSendFactoryEnter else {
+                advanceConfigProbe(for: session)
+                return
+            }
+            ctx.didSendFactoryEnter = false
+            packet = JBDProtocol.buildFactoryModeExitNoSave()
+            timeoutSec = 0.6
+        }
+
+        let writeType = resolvedWriteType(for: writeChar, session: session)
+        peripheral.writeValue(packet, for: writeChar, type: writeType)
+        traceStore.record(.proto, level: .debug, "[\(session.displayName)] PROBE TX: \(JBDProtocol.hexString(from: packet))")
+
+        let work = DispatchWorkItem { [weak self] in
+            self?.handleConfigProbeTimeout(for: session)
+        }
+        ctx.stepTimeoutWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSec, execute: work)
+    }
+
+    private func handleConfigProbeTimeout(for session: BatterySession) {
+        guard let ctx = session.activeConfigProbe, let step = ctx.currentStep else { return }
+
+        switch step {
+        case .enterFactory:
+            ctx.result.factoryUnlockAccepted = false
+            traceStore.record(.proto, level: .warn, "[\(session.displayName)] PROBE 0x00 factory unlock timed out; attempting direct read")
+        case .exitFactoryNoSave:
+            finishConfigProbe(for: session, error: nil)
+            return
+        case .read(let reg, let name):
+            ctx.result.entries.append(
+                BMSRegisterProbeEntry(register: reg, name: name, status: nil, payloadHex: "", decodedValue: "timeout")
+            )
+            traceStore.record(.proto, level: .warn, "[\(session.displayName)] PROBE \(String(format: "0x%02X", reg)) (\(name)) timed out")
+            if reg >= 0x10 {
+                ctx.consecutiveEEPROMFailures += 1
+            }
+            bmsConfigProbes[session.id.uuidString] = ctx.result
+            if ctx.consecutiveEEPROMFailures >= 4 && ctx.result.eepromReadableCount == 0 {
+                // Fast-abort remaining EEPROM registers if firmware ignores/locks them, while still exiting factory session safely.
+                ctx.remainingSteps.removeAll(where: {
+                    if case .exitFactoryNoSave = $0 { return false }
+                    return true
+                })
+            }
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            self?.advanceConfigProbe(for: session)
+        }
+    }
+
+    private func handleConfigProbeFrame(_ frame: JBDProtocol.Frame, for session: BatterySession) -> Bool {
+        guard let ctx = session.activeConfigProbe, let step = ctx.currentStep else { return false }
+        guard frame.command == step.expectedCommand else { return false }
+
+        ctx.stepTimeoutWork?.cancel()
+        ctx.stepTimeoutWork = nil
+
+        let hex = JBDProtocol.hexString(from: frame.payload)
+
+        switch step {
+        case .enterFactory:
+            let accepted = (frame.status == 0x00)
+            ctx.result.factoryUnlockAccepted = accepted
+            traceStore.record(.proto, level: .info, "[\(session.displayName)] PROBE 0x00 factory unlock status=0x\(String(format: "%02X", frame.status)) (\(accepted ? "accepted" : "rejected"))")
+
+        case .exitFactoryNoSave:
+            traceStore.record(.proto, level: .info, "[\(session.displayName)] PROBE 0x01 factory exit (no-save) status=0x\(String(format: "%02X", frame.status))")
+            finishConfigProbe(for: session, error: nil)
+            return true
+
+        case .read(let reg, let name):
+            let decoded = decodeProbeRegister(reg: reg, status: frame.status, payload: frame.payload, into: &ctx.result)
+            ctx.result.entries.append(
+                BMSRegisterProbeEntry(register: reg, name: name, status: frame.status, payloadHex: hex, decodedValue: decoded)
+            )
+            traceStore.record(.proto, level: .info, "[\(session.displayName)] PROBE \(String(format: "0x%02X", reg)) (\(name)): status=0x\(String(format: "%02X", frame.status)) val=\(decoded) hex=\(hex)")
+            if reg >= 0x10 {
+                if frame.status == 0x00 {
+                    ctx.consecutiveEEPROMFailures = 0
+                } else {
+                    ctx.consecutiveEEPROMFailures += 1
+                    if ctx.consecutiveEEPROMFailures >= 4 && ctx.result.eepromReadableCount == 0 {
+                        ctx.remainingSteps.removeAll(where: {
+                            if case .exitFactoryNoSave = $0 { return false }
+                            return true
+                        })
+                    }
+                }
+            }
+            bmsConfigProbes[session.id.uuidString] = ctx.result
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            self?.advanceConfigProbe(for: session)
+        }
+        return true
+    }
+
+    private func decodeProbeRegister(reg: UInt8, status: UInt8, payload: Data, into result: inout BMSConfigProbeResult) -> String {
+        guard status == 0x00 else {
+            return "status=0x\(String(format: "%02X", status))"
+        }
+        if reg == 0x05 {
+            let text = String(bytes: payload.filter { $0 >= 0x20 && $0 <= 0x7E }, encoding: .ascii)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            result.hardwareVersion = text.isEmpty ? JBDProtocol.hexString(from: payload) : text
+            return result.hardwareVersion ?? ""
+        }
+        guard payload.count >= 2 else {
+            return JBDProtocol.hexString(from: payload)
+        }
+        let u16 = JBDProtocol.readUInt16(payload, at: 0)
+        let i16 = Int16(bitPattern: u16)
+        switch reg {
+        case 0x10:
+            let ah = Double(u16) / 100.0
+            result.designCapacityAh = ah
+            return String(format: "%.2f Ah", ah)
+        case 0x11:
+            let ah = Double(u16) / 100.0
+            result.cycleCapacityAh = ah
+            return String(format: "%.2f Ah", ah)
+        case 0x12:
+            let v = Double(u16) / 1000.0
+            result.fullCellVoltageV = v
+            return String(format: "%.3f V", v)
+        case 0x13:
+            let v = Double(u16) / 1000.0
+            result.cutoffCellVoltageV = v
+            return String(format: "%.3f V", v)
+        case 0x20:
+            let v = Double(u16) / 100.0
+            result.packOvervoltageV = v
+            return String(format: "%.2f V", v)
+        case 0x22:
+            let v = Double(u16) / 100.0
+            result.packUndervoltageV = v
+            return String(format: "%.2f V", v)
+        case 0x24:
+            let v = Double(u16) / 1000.0
+            result.cellOvervoltageV = v
+            return String(format: "%.3f V", v)
+        case 0x26:
+            let v = Double(u16) / 1000.0
+            result.cellUndervoltageV = v
+            return String(format: "%.3f V", v)
+        case 0x28:
+            let a = abs(Double(i16)) / 100.0
+            result.chargeOvercurrentA = a
+            return String(format: "%.1f A", a)
+        case 0x29:
+            let a = abs(Double(i16)) / 100.0
+            result.dischargeOvercurrentA = a
+            return String(format: "%.1f A", a)
+        case 0x2A:
+            result.balanceStartMv = Int(u16)
+            return "\(u16) mV"
+        case 0x2B:
+            result.balancePrecisionMv = Int(u16)
+            return "\(u16) mV"
+        case 0x2D:
+            result.functionConfigMask = u16
+            return String(format: "0x%04X", u16)
+        case 0x2F:
+            result.configuredCellCount = Int(u16)
+            return "\(u16)S"
+        default:
+            return String(format: "0x%04X (%u)", u16, u16)
+        }
+    }
+
+    private func finishConfigProbe(for session: BatterySession, error: String?) {
+        guard let ctx = session.activeConfigProbe else { return }
+        ctx.stepTimeoutWork?.cancel()
+        ctx.stepTimeoutWork = nil
+
+        if ctx.didSendFactoryEnter,
+           let peripheral = session.peripheral,
+           peripheral.state == .connected,
+           let writeChar = session.writeCharacteristic {
+            ctx.didSendFactoryEnter = false
+            let exitPkt = JBDProtocol.buildFactoryModeExitNoSave()
+            peripheral.writeValue(exitPkt, for: writeChar, type: resolvedWriteType(for: writeChar, session: session))
+        }
+
+        ctx.result.isProbing = false
+        ctx.result.probedAt = Date()
+        ctx.result.errorMessage = error
+        let finalResult = ctx.result
+        session.activeConfigProbe = nil
+        bmsConfigProbes[session.id.uuidString] = finalResult
+
+        traceStore.record(.proto, level: .info, "[\(session.displayName)] Read-only config probe finished: hw=\(finalResult.hardwareVersion ?? "n/a"), eepromOK=\(finalResult.eepromReadableCount)")
+
+        if session.peripheral?.state == .connected {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.enqueueCommand(.basicInfo, for: session, urgent: true)
+            }
+        }
+    }
+
     // MARK: - CoreBluetooth Options & Background Protection
 
     private func autoReconnectConnectOptions() -> [String: Any] {
@@ -1206,7 +1543,8 @@ final class BLEBatteryManager: NSObject, ObservableObject {
     // MARK: - Serialized Multi-Protocol Command Queue
 
     private func enqueueCommand(_ command: JBDProtocol.Command, for session: BatterySession, urgent: Bool) {
-        guard session.peripheral?.state == .connected,
+        guard session.activeConfigProbe == nil,
+              session.peripheral?.state == .connected,
               session.writeCharacteristic != nil else { return }
 
         if session.inFlightCommand == command || session.commandQueue.contains(command) {
@@ -1568,6 +1906,9 @@ final class BLEBatteryManager: NSObject, ObservableObject {
 
     private func handleParsedJBDFrame(_ frame: JBDProtocol.Frame, for session: BatterySession) {
         session.lastRxAt = Date()
+        if handleConfigProbeFrame(frame, for: session) {
+            return
+        }
         if session.inFlightCommand?.rawValue == frame.command {
             completeInFlightCommand(for: session)
         }
@@ -1912,6 +2253,9 @@ final class BLEBatteryManager: NSObject, ObservableObject {
         let label = boundDevice(for: id)?.displayLabel ?? peripheral.name ?? "Battery Pack"
         let session = ensureSession(for: id, displayName: label)
 
+        if session.activeConfigProbe != nil {
+            finishConfigProbe(for: session, error: L("Bluetooth link disconnected during probe."))
+        }
         session.resetLinkState()
         packRSSIs.removeValue(forKey: idString)
 

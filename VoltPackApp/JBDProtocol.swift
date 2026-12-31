@@ -28,12 +28,34 @@ enum JBDProtocol {
 
     /// Builds a standard JBD read frame: DD A5 <cmd> 00 <cs_hi> <cs_lo> 77.
     static func buildReadCommand(_ command: Command) -> Data {
-        let cmdByte = command.rawValue
+        buildRawReadCommand(register: command.rawValue)
+    }
+
+    /// Builds a read-only JBD register request frame: DD A5 <reg> 00 <cs_hi> <cs_lo> 77.
+    static func buildRawReadCommand(register: UInt8) -> Data {
         let lengthByte: UInt8 = 0x00
-        let checksum = computeChecksum(bytes: [cmdByte, lengthByte])
+        let checksum = computeChecksum(bytes: [register, lengthByte])
         let hi = UInt8((checksum >> 8) & 0xFF)
         let lo = UInt8(checksum & 0xFF)
-        return Data([0xDD, 0xA5, cmdByte, lengthByte, hi, lo, 0x77])
+        return Data([0xDD, 0xA5, register, lengthByte, hi, lo, 0x77])
+    }
+
+    /// Enters JBD config/factory read session in RAM without writing EEPROM (DD 5A 00 02 56 78 FF 30 77).
+    static func buildFactoryModeEnter() -> Data {
+        let body: [UInt8] = [0x00, 0x02, 0x56, 0x78]
+        let checksum = computeChecksum(bytes: body)
+        let hi = UInt8((checksum >> 8) & 0xFF)
+        let lo = UInt8(checksum & 0xFF)
+        return Data([0xDD, 0x5A] + body + [hi, lo, 0x77])
+    }
+
+    /// Exits JBD config/factory session WITHOUT saving EEPROM (DD 5A 01 02 00 00 FF FD 77).
+    static func buildFactoryModeExitNoSave() -> Data {
+        let body: [UInt8] = [0x01, 0x02, 0x00, 0x00]
+        let checksum = computeChecksum(bytes: body)
+        let hi = UInt8((checksum >> 8) & 0xFF)
+        let lo = UInt8(checksum & 0xFF)
+        return Data([0xDD, 0x5A] + body + [hi, lo, 0x77])
     }
 
     /// Computes JBD 16-bit two's-complement checksum: (~sum + 1) & 0xFFFF.
@@ -429,3 +451,114 @@ final class JKFrameAssembler {
         return JKProtocol.ParsedCellInfo(basicInfo: basic, cellVoltages: cells)
     }
 }
+
+// MARK: - Read-Only BMS Configuration Probe Models
+
+struct BMSRegisterProbeEntry: Identifiable, Equatable {
+    let id = UUID()
+    let register: UInt8
+    let name: String
+    let status: UInt8? // nil = timed out
+    let payloadHex: String
+    let decodedValue: String
+
+    var registerHex: String {
+        String(format: "0x%02X", register)
+    }
+
+    var isOK: Bool {
+        status == 0x00
+    }
+}
+
+struct BMSConfigProbeResult: Equatable {
+    let packID: String
+    var packName: String
+    var protocolType: BMSProtocolType
+    var probedAt: Date = Date()
+    var isProbing: Bool = false
+    var errorMessage: String? = nil
+
+    var hardwareVersion: String? = nil
+    var factoryUnlockAccepted: Bool? = nil
+
+    var designCapacityAh: Double? = nil
+    var cycleCapacityAh: Double? = nil
+    var fullCellVoltageV: Double? = nil
+    var cutoffCellVoltageV: Double? = nil
+
+    var packOvervoltageV: Double? = nil
+    var packUndervoltageV: Double? = nil
+    var cellOvervoltageV: Double? = nil
+    var cellUndervoltageV: Double? = nil
+    var chargeOvercurrentA: Double? = nil
+    var dischargeOvercurrentA: Double? = nil
+
+    var balanceStartMv: Int? = nil
+    var balancePrecisionMv: Int? = nil
+    var functionConfigMask: UInt16? = nil
+    var configuredCellCount: Int? = nil
+
+    var entries: [BMSRegisterProbeEntry] = []
+
+    var eepromReadableCount: Int {
+        entries.filter { $0.register >= 0x10 && $0.isOK }.count
+    }
+
+    var isConfigInterfaceOpen: Bool {
+        eepromReadableCount >= 2
+    }
+
+    var balanceEnabled: Bool? {
+        guard let mask = functionConfigMask else { return nil }
+        return (mask & 0x0004) != 0
+    }
+
+    var chargeOnlyBalance: Bool? {
+        guard let mask = functionConfigMask else { return nil }
+        return (mask & 0x0008) != 0
+    }
+
+    var hardwareSwitchEnabled: Bool? {
+        guard let mask = functionConfigMask else { return nil }
+        return (mask & 0x0001) != 0
+    }
+
+    var formattedReport: String {
+        var lines: [String] = []
+        lines.append("===== VoltPack BMS Read-Only Config Probe =====")
+        lines.append("Pack: \(packName) | Protocol: \(protocolType.rawValue)")
+        lines.append("Time: \(probedAt.ISO8601Format())")
+        lines.append("Hardware: \(hardwareVersion ?? "n/a")")
+        if let unlock = factoryUnlockAccepted {
+            lines.append("Factory Session Unlock (0x00): \(unlock ? "accepted" : "rejected/timeout")")
+        }
+        lines.append("EEPROM Readable Registers: \(eepromReadableCount)")
+        if let v = designCapacityAh { lines.append(String(format: "Design Capacity (0x10): %.2f Ah", v)) }
+        if let v = cycleCapacityAh { lines.append(String(format: "Cycle Capacity (0x11): %.2f Ah", v)) }
+        if let v = fullCellVoltageV { lines.append(String(format: "Full Cell Voltage (0x12): %.3f V", v)) }
+        if let v = cutoffCellVoltageV { lines.append(String(format: "Cutoff Cell Voltage (0x13): %.3f V", v)) }
+        if let v = packOvervoltageV { lines.append(String(format: "Pack OV (0x20): %.2f V", v)) }
+        if let v = packUndervoltageV { lines.append(String(format: "Pack UV (0x22): %.2f V", v)) }
+        if let v = cellOvervoltageV { lines.append(String(format: "Cell OV (0x24): %.3f V", v)) }
+        if let v = cellUndervoltageV { lines.append(String(format: "Cell UV (0x26): %.3f V", v)) }
+        if let v = chargeOvercurrentA { lines.append(String(format: "Charge OC (0x28): %.1f A", v)) }
+        if let v = dischargeOvercurrentA { lines.append(String(format: "Discharge OC (0x29): %.1f A", v)) }
+        if let v = balanceStartMv { lines.append("Balance Start (0x2A): \(v) mV") }
+        if let v = balancePrecisionMv { lines.append("Balance Window (0x2B): \(v) mV") }
+        if let mask = functionConfigMask {
+            let bal = (mask & 0x04) != 0 ? "ON" : "OFF"
+            let mode = (mask & 0x08) != 0 ? "Charge-Only" : "Static+Charge"
+            lines.append(String(format: "Function Config (0x2D): 0x%04X (Balance=%@, Mode=%@)", mask, bal, mode))
+        }
+        if let c = configuredCellCount { lines.append("Cell Count (0x2F): \(c)S") }
+        lines.append("--- Raw Register Probe ---")
+        for e in entries {
+            let st = e.status.map { String(format: "0x%02X", $0) } ?? "TIMEOUT"
+            lines.append("\(e.registerHex) \(e.name): status=\(st) decoded=\(e.decodedValue) hex=\(e.payloadHex)")
+        }
+        lines.append("===============================================")
+        return lines.joined(separator: "\n")
+    }
+}
+
